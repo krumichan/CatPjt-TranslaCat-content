@@ -71,7 +71,15 @@ def _restore(text: str, segment: Segment, prefix: str, value: str) -> str | None
         if bool(text[cursor:left].strip()) != bool(parts[-1].strip()):
             return None
         urls.append(text[left:right])
-        parts.extend((urls[-1], field[len(suffix):]))
+        # 原文のリンク直後に空白がある場合、訳文の文字が URL の一部にならないようにする。
+        # マーカーの改変や本文の移動は許さず、原文にあった境界だけを復元する。
+        tail = field[len(suffix):]
+        if (
+            right < segment.end and text[right].isspace() and tail
+            and (tail[0].isalpha() or tail[0] in "。、，！？「（")
+        ):
+            tail = text[right] + tail
+        parts.extend((urls[-1], tail))
         cursor = right
     if bool(text[cursor:segment.end].strip()) != bool(parts[-1].strip()):
         return None

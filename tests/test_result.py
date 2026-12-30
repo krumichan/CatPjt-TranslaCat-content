@@ -80,6 +80,19 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(segments[0]["state"], "unchanged")
         self.assertEqual(segments[1]["translation"], f"[[TC0:p002:0]] 참고 {url} 그리고 {url}")
 
+    def test_link_delimiter_before_translated_text(self) -> None:
+        """日本語の後続文がマーカーに続く場合も、元の URL と次の文を分離する。"""
+        plan = _plan("See https://example.org/info?a=1&b=2 before leaving")
+        marker = model_input(plan, plan.batches[0])[0]["text"].split()[1]
+        result = assemble(plan, _REQUEST, [[_row(1, f"出発前に{marker}をご確認ください。")]])
+
+        self.assertEqual(
+            result["segments"][0]["translation"],
+            "出発前にhttps://example.org/info?a=1&b=2 をご確認ください。",
+        )
+        self._reject(plan, [[_row(1, f"確認{marker}https://example.org/extra")]])
+        self._reject(plan, [[_row(1, f"確認{marker}/extra")]])
+
     def test_malformed_links(self) -> None:
         """欠落・追加・改変・順序交換・別区間への移動・URL の直接出力を拒否する。"""
         plan = _plan("See https://example.org/a and http://example.org/b\nMore")
