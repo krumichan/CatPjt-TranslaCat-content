@@ -94,6 +94,46 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             json={"text": "Hello https://private.invalid/\n\nHello", "targetLanguage": "ko"},
         )
 
+    async def test_manual_schema_is_scoped_to_each_request(self):
+        """手動指定は原語だけを許可し、次の自動検出には全候補を残す。"""
+        for source in ("en", "ja", "auto"):
+            reply = await self.client.post(
+                _PATH,
+                headers={"Authorization": "Bearer test", "Idempotency-Key": str(uuid4())},
+                json={"text": "Hello", "sourceLanguage": source, "targetLanguage": "ko"},
+            )
+            self.assertEqual(reply.status_code, 200)
+
+        languages = [
+            op["responseSchema"]["properties"]["segments"]["items"]["properties"]["language"]["enum"]
+            for op in self.operations
+        ]
+        for operation in self.operations:
+            segments = operation["responseSchema"]["properties"]["segments"]
+            self.assertEqual((segments["minItems"], segments["maxItems"]), (1, 1))
+            self.assertEqual(segments["items"]["properties"]["id"]["enum"], ["p001"])
+        self.assertEqual(languages[:2], [["en"], ["ja"]])
+        self.assertCountEqual(languages[2], ["ko", "ja", "en", "mul", "und", "unsupported"])
+
+    async def test_pending_alert_at_72_hours(self):
+        """期限で件数だけを通知し、経過時間だけで予約を解放したり再発信したりしない。"""
+        now = 5 * 86400
+        ledger = Ledger(self.path, self.policy, b"F" * 32, clock=lambda: now)
+        claim = ledger.reserve(42, "pending", b"test", 20, 1)
+        execution = ledger.record(claim, 0)
+        ledger.finish(claim)
+
+        now += 72 * 3600 - 1
+        with self.assertNoLogs("content.maintenance", level="ERROR"):
+            await reconcile(ledger, None)
+
+        now += 1
+        with self.assertLogs("content.maintenance", level="ERROR") as captured:
+            await reconcile(ledger, None)
+        self.assertEqual(captured.output, ["ERROR:content.maintenance:CONTENT_PENDING_OVERDUE count=1"])
+        self.assertEqual(ledger.maintain(), ([execution], 1))
+        self.assertEqual(self.operations, [])
+
     async def test_success_and_duplicate(self):
         """保護された段落だけを発信し、同一キー再送で二重課金しない。"""
         key = str(uuid4())
@@ -101,6 +141,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         again = await self._post(self.client, key)
 
         self.assertEqual(reply.status_code, 200)
+        schema = self.operations[0]["responseSchema"]["properties"]["segments"]
+        self.assertEqual((schema["minItems"], schema["maxItems"]), (2, 2))
+        self.assertEqual(schema["items"]["properties"]["id"]["enum"], ["p001", "p002"])
+        self.assertNotIn("private.invalid", json.dumps(schema))
         self.assertEqual(reply.json()["segments"][0]["translation"], "안녕 https://private.invalid/")
         self.assertEqual(reply.json()["segments"][1]["start"], len("Hello https://private.invalid/\n\n"))
         self.assertEqual(again.json()["code"], "ALREADY_PROCESSED")
