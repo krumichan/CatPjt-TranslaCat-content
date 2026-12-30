@@ -1,0 +1,8 @@
+*
+!content/
+!content/**
+!requirements.txt
+**/__pycache__
+**/.env*
+**/*.sqlite*
+**/*.db*
